@@ -247,8 +247,8 @@ public sealed class EdlSaharaFirehoseClient : IDisposable
         SectorSize = 512;
         MaxPayloadBytes = 16384;
 
-        string xml = $"<?xml version="1.0" encoding="UTF-8" ?><data><configure MemoryName="eMMC" Verbose="0" AlwaysValidate="0" MaxDigestTableSizeInBytes="8192" MaxPayloadSizeToTargetInBytes="{MaxPayloadBytes}" ZlpAwareHost="1" SkipStorageInit="0" /></data>";
-        Log("[FIREHOSE] Mengirim <configure MemoryName="eMMC" ... />");
+        string xml = $"<?xml version=\"1.0\" encoding=\"UTF-8\" ?><data><configure MemoryName=\"eMMC\" Verbose=\"0\" AlwaysValidate=\"0\" MaxDigestTableSizeInBytes=\"8192\" MaxPayloadSizeToTargetInBytes=\"{MaxPayloadBytes}\" ZlpAwareHost=\"1\" SkipStorageInit=\"0\" /></data>";
+        Log("[FIREHOSE] Mengirim <configure MemoryName=\"eMMC\" ... />");
         WriteXml(xml);
 
         var resp = WaitForFirehoseResponse(5000, ct);
@@ -262,7 +262,7 @@ public sealed class EdlSaharaFirehoseClient : IDisposable
             {
                 MaxPayloadBytes = newMax;
                 Log($"[FIREHOSE] Target meminta MaxPayload={MaxPayloadBytes}. Mengirim ulang <configure>...");
-                string retryXml = $"<?xml version="1.0" encoding="UTF-8" ?><data><configure MemoryName="eMMC" Verbose="0" AlwaysValidate="0" MaxDigestTableSizeInBytes="8192" MaxPayloadSizeToTargetInBytes="{MaxPayloadBytes}" ZlpAwareHost="1" SkipStorageInit="0" /></data>";
+                string retryXml = $"<?xml version=\"1.0\" encoding=\"UTF-8\" ?><data><configure MemoryName=\"eMMC\" Verbose=\"0\" AlwaysValidate=\"0\" MaxDigestTableSizeInBytes=\"8192\" MaxPayloadSizeToTargetInBytes=\"{MaxPayloadBytes}\" ZlpAwareHost=\"1\" SkipStorageInit=\"0\" /></data>";
                 WriteXml(retryXml);
                 resp = WaitForFirehoseResponse(5000, ct);
                 val = resp.Attribute("value")?.Value ?? "";
@@ -404,7 +404,7 @@ public sealed class EdlSaharaFirehoseClient : IDisposable
         await Task.Run(() =>
         {
             Log($"[EDL ERASE] Menghapus partisi '{part.Name}' (LBA {part.FirstLba}, {part.SectorCount} sektor)...");
-            string xml = $"<?xml version="1.0" encoding="UTF-8" ?><data><erase SECTOR_SIZE_IN_BYTES="{SectorSize}" physical_partition_number="0" start_sector="{part.FirstLba}" num_partition_sectors="{part.SectorCount}" /></data>";
+            string xml = $"<?xml version=\"1.0\" encoding=\"UTF-8\" ?><data><erase SECTOR_SIZE_IN_BYTES=\"{SectorSize}\" physical_partition_number=\"0\" start_sector=\"{part.FirstLba}\" num_partition_sectors=\"{part.SectorCount}\" /></data>";
             WriteXml(xml);
             var resp = WaitForFirehoseResponse(15000, ct);
             string val = resp.Attribute("value")?.Value ?? "";
@@ -420,8 +420,8 @@ public sealed class EdlSaharaFirehoseClient : IDisposable
         EnsureReady();
         await Task.Run(() =>
         {
-            Log("[EDL REBOOT] Mengirim <power value="reset" /> untuk reboot normal...");
-            WriteXml("<?xml version="1.0" encoding="UTF-8" ?><data><power value="reset" /></data>");
+            Log("[EDL REBOOT] Mengirim <power value=\"reset\" /> untuk reboot normal...");
+            WriteXml("<?xml version=\"1.0\" encoding=\"UTF-8\" ?><data><power value=\"reset\" /></data>");
             try { WaitForFirehoseResponse(3000, ct); } catch { }
             Disconnect();
             Log("[EDL REBOOT] Perintah reboot terkirim. Tunggu HP menyala kembali ke Android.");
@@ -430,7 +430,7 @@ public sealed class EdlSaharaFirehoseClient : IDisposable
 
     private byte[] ReadSectors(ulong startSector, int numSectors, CancellationToken ct)
     {
-        string xml = $"<?xml version="1.0" encoding="UTF-8" ?><data><read SECTOR_SIZE_IN_BYTES="{SectorSize}" physical_partition_number="0" start_sector="{startSector}" num_partition_sectors="{numSectors}" /></data>";
+        string xml = $"<?xml version=\"1.0\" encoding=\"UTF-8\" ?><data><read SECTOR_SIZE_IN_BYTES=\"{SectorSize}\" physical_partition_number=\"0\" start_sector=\"{startSector}\" num_partition_sectors=\"{numSectors}\" /></data>";
         WriteXml(xml);
 
         var ack1 = WaitForFirehoseResponse(5000, ct);
@@ -448,7 +448,7 @@ public sealed class EdlSaharaFirehoseClient : IDisposable
 
     private void ProgramSectors(ulong startSector, int numSectors, byte[] data, CancellationToken ct)
     {
-        string xml = $"<?xml version="1.0" encoding="UTF-8" ?><data><program SECTOR_SIZE_IN_BYTES="{SectorSize}" physical_partition_number="0" start_sector="{startSector}" num_partition_sectors="{numSectors}" /></data>";
+        string xml = $"<?xml version=\"1.0\" encoding=\"UTF-8\" ?><data><program SECTOR_SIZE_IN_BYTES=\"{SectorSize}\" physical_partition_number=\"0\" start_sector=\"{startSector}\" num_partition_sectors=\"{numSectors}\" /></data>";
         WriteXml(xml);
 
         var ack1 = WaitForFirehoseResponse(5000, ct);
@@ -513,7 +513,7 @@ public sealed class EdlSaharaFirehoseClient : IDisposable
                 // Bersihkan whitespace / null terminator setelah </data> agar tidak mencemari rawmode binary berikutnya
                 while (_rxBuf.Count > 0 && (_rxBuf[0] == 0x00 || _rxBuf[0] == 0x0D || _rxBuf[0] == 0x0A))
                 {
-                    if (Encoding.ASCII.GetString(slice).Contains("rawmode="true"", StringComparison.OrdinalIgnoreCase))
+                    if (Encoding.ASCII.GetString(slice).Contains("rawmode=\"true\"", StringComparison.OrdinalIgnoreCase))
                         break;
                     _rxBuf.RemoveAt(0);
                 }
