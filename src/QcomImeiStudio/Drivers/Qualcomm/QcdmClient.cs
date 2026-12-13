@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Ports;
 using System.Management;
 using System.Text;
@@ -22,6 +23,16 @@ public record PortCandidate(
 }
 
 public record NvResult(bool TransportOk, ushort NvStatus, byte[] Data, string StatusName);
+
+public enum ModemControlMode : ushort
+{
+    OfflineAnalog = 0x0000,
+    OfflineDigital = 0x0001,
+    Reset = 0x0002,
+    Ftm = 0x0003,
+    Online = 0x0004,
+    LowPowerMode = 0x0005
+}
 
 public sealed class QcdmClient : IDisposable
 {
@@ -69,9 +80,19 @@ public sealed class QcdmClient : IDisposable
             string portName = kv.Key;
             string desc = kv.Value.Desc;
             string pnp = kv.Value.Pnp;
+            bool isEdl = pnp.Contains("PID_9008", StringComparison.OrdinalIgnoreCase)
+                      || desc.Contains("9008", StringComparison.OrdinalIgnoreCase);
+
+            if (isEdl)
+            {
+                log?.Invoke($"[INFO] {portName} terdeteksi sebagai EDL 9008 (gunakan Tab EDL 9008).");
+                continue;
+            }
+
             bool isQcom = pnp.Contains("VID_05C6", StringComparison.OrdinalIgnoreCase)
                        || desc.Contains("Qualcomm", StringComparison.OrdinalIgnoreCase)
-                       || desc.Contains("DIAG", StringComparison.OrdinalIgnoreCase);
+                       || desc.Contains("DIAG", StringComparison.OrdinalIgnoreCase)
+                       || desc.Contains("9025", StringComparison.OrdinalIgnoreCase);
 
             bool diagOk = false;
             string probeInfo = "";
@@ -117,7 +138,7 @@ public sealed class QcdmClient : IDisposable
             sp.DiscardInBuffer();
             sp.DiscardOutBuffer();
 
-            byte[] req = HdlcCodec.Wrap(new byte[] { 0x00 }); // DIAG_VERNO_F
+            byte[] req = HdlcCodec.Wrap(new byte[] { 0x00 });
             sp.Write(req, 0, req.Length);
 
             var frame = ReadHdlcFrame(sp, 600);
@@ -161,7 +182,7 @@ public sealed class QcdmClient : IDisposable
             }
             catch { }
             _port = null;
-            Log("[CONN] Koneksi port ditutup.");
+            Log("[CONN] Koneksi port DIAG ditutup.");
         }
     }
 
@@ -170,7 +191,7 @@ public sealed class QcdmClient : IDisposable
         lock (_ioLock)
         {
             if (_port == null || !_port.IsOpen)
-                throw new InvalidOperationException("Port belum terhubung.");
+                throw new InvalidOperationException("Port DIAG belum terhubung.");
 
             _port.DiscardInBuffer();
             byte[] packet = HdlcCodec.Wrap(payload);
@@ -203,7 +224,7 @@ public sealed class QcdmClient : IDisposable
     private static byte[]? ReadHdlcFrame(SerialPort port, int timeoutMs)
     {
         var buffer = new List<byte>(256);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var sw = Stopwatch.StartNew();
         port.ReadTimeout = 100;
 
         while (sw.ElapsedMilliseconds < timeoutMs)
@@ -226,7 +247,7 @@ public sealed class QcdmClient : IDisposable
             }
             catch (TimeoutException)
             {
-                // Lanjutkan polling sampai batas timeoutMs
+                // Lanjutkan polling sampai timeoutMs
             }
         }
         return null;
@@ -265,7 +286,7 @@ public sealed class QcdmClient : IDisposable
     {
         if (spc.Length != 6) throw new ArgumentException("SPC harus 6 digit.");
         var req = new byte[7];
-        req[0] = 0x41; // DIAG_SPC_F
+        req[0] = 0x41;
         Encoding.ASCII.GetBytes(spc, 0, 6, req, 1);
 
         var resp = SendDiagCommand(req);
@@ -274,10 +295,87 @@ public sealed class QcdmClient : IDisposable
         return ok;
     }
 
+    /// <summary>
+    /// Mengubah mode operasional modem (FTM = 0x03, Online = 0x04, Offline = 0x01, Reset = 0x02).
+    /// </summary>
+    public bool SetModemMode(ModemControlMode mode)
+    {
+        ushort m = (ushort)mode;
+        byte[] req = { 0x29, (byte)(m & 0xFF), (byte)((m >> 8) & 0xFF) };
+        Log($"[MODE] Mengirim DIAG_CONTROL_F -> {mode} (0x{m:X4})...");
+        var resp = SendDiagCommand(req, 1500);
+        bool ok = resp is { Length: >= 3 } && resp[0] == 0x29;
+        Log(ok ? $"[MODE] Modem merespons perintah {mode}." : $"[MODE] Perintah {mode} ditolak atau timeout.");
+        return ok;
+    }
+
+    /// <summary>
+    /// Memaksa HP masuk ke mode EDL 9008 langsung lewat port DIAG (DIAG_DLOAD_F 0x3A).
+    /// </summary>
+    public async Task<bool> RebootToEdlViaDiagAsync()
+    {
+        Log("[EDL] Mengirim perintah DIAG_DLOAD_F (0x3A) untuk masuk EDL 9008...");
+        var resp = SendDiagCommand(new byte[] { 0x3A }, 1200);
+        bool ack = resp != null && resp.Length > 0 && resp[0] == 0x3A;
+
+        if (!ack)
+        {
+            Log("[EDL] 0x3A tidak membalas standar, mencoba fallback subsys EDL (4B 65 01 00)...");
+            var resp2 = SendDiagCommand(new byte[] { 0x4B, 0x65, 0x01, 0x00 }, 1200);
+            ack = resp2 != null && resp2.Length >= 2 && resp2[0] == 0x4B;
+        }
+
+        await Task.Delay(400);
+        Disconnect();
+        Log("[EDL] Perintah reboot ke EDL terkirim. Cek Tab 'EDL 9008' -> klik 'Scan Port 9008' setelah layar HP padam.");
+        return ack;
+    }
+
+    /// <summary>
+    /// Fallback masuk EDL 9008 via ADB (`adb reboot edl`) jika adb.exe tersedia di PATH atau folder tools/.
+    /// </summary>
+    public static async Task<(bool Ok, string Output)> RebootToEdlViaAdbAsync(Action<string> log)
+    {
+        string localAdb = Path.Combine(AppContext.BaseDirectory, "tools", "adb.exe");
+        string adbExe = File.Exists(localAdb) ? localAdb : "adb";
+
+        log($"[ADB] Menjalankan: {adbExe} reboot edl ...");
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = adbExe,
+                Arguments = "reboot edl",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Gagal menjalankan proses adb.");
+            string stdout = await proc.StandardOutput.ReadToEndAsync();
+            string stderr = await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+
+            string combined = (stdout + " " + stderr).Trim();
+            bool ok = proc.ExitCode == 0;
+            log(ok
+                ? $"[ADB] Perintah reboot edl terkirim. {combined}"
+                : $"[ADB] Gagal (ExitCode={proc.ExitCode}): {combined}");
+            return (ok, combined);
+        }
+        catch (Exception ex)
+        {
+            string msg = $"adb.exe tidak ditemukan di PATH maupun folder tools/. ({ex.Message})";
+            log($"[ADB ERR] {msg}");
+            return (false, msg);
+        }
+    }
+
     public NvResult ReadNvItem(ushort nvId, bool suppressHexLog = false)
     {
         var req = new byte[133];
-        req[0] = 0x26; // DIAG_NV_READ_F
+        req[0] = 0x26;
         req[1] = (byte)(nvId & 0xFF);
         req[2] = (byte)((nvId >> 8) & 0xFF);
 
@@ -294,7 +392,7 @@ public sealed class QcdmClient : IDisposable
     public NvResult WriteNvItem(ushort nvId, byte[] data, bool suppressHexLog = false)
     {
         var req = new byte[133];
-        req[0] = 0x27; // DIAG_NV_WRITE_F
+        req[0] = 0x27;
         req[1] = (byte)(nvId & 0xFF);
         req[2] = (byte)((nvId >> 8) & 0xFF);
         Buffer.BlockCopy(data, 0, req, 3, Math.Min(data.Length, 128));
@@ -309,15 +407,12 @@ public sealed class QcdmClient : IDisposable
         return new NvResult(true, status, echo, DescribeNvStatus(status));
     }
 
-    /// <summary>
-    /// Baca NV terindeks Dual-SIM via DIAG_SUBSYS_CNV (0x4B 0x30 0x01 0x00). Context 0 = SIM1, 1 = SIM2.
-    /// </summary>
     public NvResult ReadNvItemIndexed(ushort nvId, ushort context)
     {
         var req = new byte[138];
-        req[0] = 0x4B; // DIAG_SUBSYS_CMD_F
-        req[1] = 0x30; // DIAG_SUBSYS_CNV
-        req[2] = 0x01; // NV_READ_EXT
+        req[0] = 0x4B;
+        req[1] = 0x30;
+        req[2] = 0x01;
         req[3] = 0x00;
         req[4] = (byte)(nvId & 0xFF);
         req[5] = (byte)((nvId >> 8) & 0xFF);
@@ -334,15 +429,12 @@ public sealed class QcdmClient : IDisposable
         return new NvResult(true, status, data, DescribeNvStatus(status));
     }
 
-    /// <summary>
-    /// Tulis NV terindeks Dual-SIM via DIAG_SUBSYS_CNV (0x4B 0x30 0x02 0x00). Context 1 = SIM2.
-    /// </summary>
     public NvResult WriteNvItemIndexed(ushort nvId, ushort context, byte[] data)
     {
         var req = new byte[138];
         req[0] = 0x4B;
         req[1] = 0x30;
-        req[2] = 0x02; // NV_WRITE_EXT
+        req[2] = 0x02;
         req[3] = 0x00;
         req[4] = (byte)(nvId & 0xFF);
         req[5] = (byte)((nvId >> 8) & 0xFF);
@@ -360,9 +452,6 @@ public sealed class QcdmClient : IDisposable
         return new NvResult(true, status, echo, DescribeNvStatus(status));
     }
 
-    /// <summary>
-    /// Flush jurnal EFS2 agar perubahan NV tersimpan permanen ke flash sebelum reboot.
-    /// </summary>
     public async Task<bool> Efs2SyncAsync()
     {
         Log("[EFS2] Mengirim perintah EFS2_DIAG_SYNC_NO_WAIT (4B 13 30 00)...");
@@ -391,7 +480,7 @@ public sealed class QcdmClient : IDisposable
             var poll = new byte[12];
             poll[0] = 0x4B;
             poll[1] = 0x13;
-            poll[2] = 0x31; // EFS2_DIAG_SYNC_GET_STATUS
+            poll[2] = 0x31;
             poll[3] = 0x00;
             poll[4] = (byte)(attempt & 0xFF);
             poll[5] = 0x00;
@@ -412,7 +501,7 @@ public sealed class QcdmClient : IDisposable
             }
         }
 
-        Log("[EFS2] Sync terkirim, status polling belum selesai dalam 3.5 detik (tunggu 3 detik sebelum reboot).");
+        Log("[EFS2] Sync terkirim, tunggu 3 detik sebelum reboot.");
         return true;
     }
 

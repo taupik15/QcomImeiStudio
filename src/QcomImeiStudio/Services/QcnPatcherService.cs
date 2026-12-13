@@ -39,9 +39,7 @@ public static class QcnPatcherService
         string outputPath = Path.Combine(dir, $"{baseName}_patched{ext}");
 
         if (ext == ".xqcn" || ext == ".xml")
-        {
             return PatchXqcnXml(inputPath, outputPath, old1Bytes, new1Bytes, old2Bytes, new2Bytes);
-        }
 
         return PatchBinaryQcn(inputPath, outputPath, old1Bytes, new1Bytes, old2Bytes, new2Bytes);
     }

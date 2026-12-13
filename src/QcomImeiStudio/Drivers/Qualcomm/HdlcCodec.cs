@@ -6,9 +6,6 @@ public static class HdlcCodec
     public const byte Escape = 0x7D;
     public const byte EscapeXor = 0x20;
 
-    /// <summary>
-    /// CRC-16/X-25 standar protokol Qualcomm DIAG (QCDM).
-    /// </summary>
     public static ushort ComputeCrc16(ReadOnlySpan<byte> data)
     {
         ushort crc = 0xFFFF;

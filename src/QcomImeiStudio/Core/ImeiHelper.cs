@@ -30,9 +30,6 @@ public static class ImeiHelper
         return imei[14] == CalculateLuhnDigit(imei[..14]);
     }
 
-    /// <summary>
-    /// Konversi 15 digit IMEI ke 9-byte BCD nibble-swapped Qualcomm NV 550 (3GPP TS 24.008).
-    /// </summary>
     public static byte[] EncodeNv550(string imei, bool requireValidLuhn = true)
     {
         if (imei.Length != 15 || !imei.All(char.IsAsciiDigit))
@@ -54,9 +51,6 @@ public static class ImeiHelper
         return b;
     }
 
-    /// <summary>
-    /// Decode 9-byte awal NV 550 menjadi string 15 digit IMEI.
-    /// </summary>
     public static string? DecodeNv550(byte[] data)
     {
         if (data.Length < 9 || data[0] != 0x08 || (data[1] & 0x0F) != 0x0A)
